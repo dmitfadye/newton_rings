@@ -2,18 +2,14 @@ import os
 import sys
 import numpy as np
 import dearpygui.dearpygui as dpg
-
-try:
-    from PIL import Image
-except Exception:
-    print("Рекомендуется установить Pillow для загрузки PNG-методички: pip install pillow")
+from PIL import Image # пишешь "pip install ." и кайфуешь
 
 # ---------------- ПАРАМЕТРЫ / КОНСТАНТЫ ----------------
 IMG_SIZE = 512
 INITIAL_WAVELENGTH_NM = 550.0
 INITIAL_WAVELENGTH_NM = 632
 INITIAL_R_CM = 38.0
-SCALE_M = 0.0015  # половина изображения = 1 см
+# SCALE_M = 0.0015  # половина изображения = 1 см
 SCALE_M = 0.0013  # половина изображения = 13 мм
 
 # ------------------ ПАРАМЕТРЫ МЕТОДИЧКИ ----------------
@@ -302,7 +298,7 @@ with dpg.window(label="Симуляция колец Ньютона", tag="Windo
     dpg.add_image("rings_texture")
 
     # ----- Окно методички -----
-    with dpg.child_window(label="Методичка (A4)", tag="manual_child", width=MANUAL_WIN_W, height=MANUAL_WIN_H, no_move=False, no_resize=False):
+    with dpg.child_window(tag="manual_child", width=MANUAL_WIN_W, height=MANUAL_WIN_H):
         first = manual_infos[0]
         tex_w = first["width"]; tex_h = first["height"]
         dpg.add_image(first["tag"], tag="manual_image", width=tex_w, height=tex_h)
