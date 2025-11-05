@@ -1,4 +1,4 @@
-import os
+import os, logging
 import numpy as np
 import dearpygui.dearpygui as dpg
 from PIL import Image
@@ -30,6 +30,12 @@ state = {
     "current_wavelength": INSTALLATIONS[0][1],
     "current_radius_cm": INSTALLATIONS[0][2],  # скрыт от пользователя
 }
+
+class GlobalState:
+    def __init__(self):
+        self.state = "main_menu_window"
+
+RESIZE_WINDOW_LABEL = GlobalState()
 
 # ----------------------- ФУНКЦИИ --------------------------------
 def wavelength_to_rgb(wavelength, gamma=1.5):
@@ -77,31 +83,101 @@ def wavelength_to_rgb(wavelength, gamma=1.5):
     return R, G, B
 
 
-def generate_newton_rings_rgba(size, wavelength_m, R_m, scale_m, wavelength_nm, edge_width_px=1.5):
+def generate_newton_rings_rgba(
+    size, wavelength_m, R_m, scale_m, wavelength_nm,
+    edge_width_px=1.5,
+    center_offset_m=(0.0013*0.3, 0.0013*0.3),  # (x_offset, y_offset) в метрах
+    squash_factors=(1.0, 1.0),   # (u_squash, v_squash)
+    rotation_deg=0.0             # Угол поворота осей сжатия
+):
+    """
+    Генерирует искаженные кольца Ньютона (эффект косого падения).
+    """
     y, x = np.indices((size, size), dtype=np.float32)
-    cx = (size - 1) / 2.0
-    cy = (size - 1) / 2.0
-    dx = (x - cx) / cx * scale_m
-    dy = (y - cy) / cy * scale_m
-    r = np.sqrt(dx * dx + dy * dy)
-    phase = (np.pi * r * r) / (wavelength_m * R_m)
+    
+    # Центр изображения в пикселях (для альфа-маски и масштабирования)
+    cx_img = (size - 1) / 2.0
+    cy_img = (size - 1) / 2.0
+    
+    # 1. Рассчитываем базовые физические координаты (относительно центра)
+    # (x - cx) / cx * scale_m  -> дает dx в метрах
+    dx_base = (x - cx_img) / cx_img * scale_m
+    dy_base = (y - cy_img) / cy_img * scale_m
+
+    # 2. Получаем параметры искажения
+    offset_x_m, offset_y_m = center_offset_m
+    squash_u, squash_v = squash_factors
+    angle_rad = np.deg2rad(rotation_deg)
+    cos_a = np.cos(angle_rad)
+    sin_a = np.sin(angle_rad)
+
+    # 3. Применяем смещение (переходим в систему координат со смещенным центром)
+    dx_shifted = dx_base - offset_x_m
+    dy_shifted = dy_base - offset_y_m
+
+    # 4. Поворачиваем систему координат, чтобы оси совпали с осями сжатия
+    # u - новая "x", v - новая "y"
+    u = dx_shifted * cos_a + dy_shifted * sin_a
+    v = -dx_shifted * sin_a + dy_shifted * cos_a
+
+    # 5. Применяем сжатие/растяжение
+    u_squashed = u * squash_u
+    v_squashed = v * squash_v
+
+    # 6. Рассчитываем эффективный квадрат радиуса в этой искаженной системе
+    # r_eff^2 = u_squashed^2 + v_squashed^2
+    r_sq_effective = u_squashed**2 + v_squashed**2
+
+    # 7. Расчет фазы теперь использует r_sq_effective вместо (r*r)
+    phase = (np.pi * r_sq_effective) / (wavelength_m * R_m)
     intensity = np.sin(phase) ** 2
+
+    # --- Остальная часть функции (цвет и альфа-канал) остается без изменений ---
+    
     R_color, G_color, B_color = wavelength_to_rgb(wavelength_nm)
+    
     rgba = np.empty((size, size, 4), dtype=np.float32)
     rgba[..., 0] = intensity * R_color
     rgba[..., 1] = intensity * G_color
     rgba[..., 2] = intensity * B_color
+    
+    # Альфа-канал по-прежнему привязан к ЦЕНТРУ ИЗОБРАЖЕНИЯ (cx_img, cy_img),
+    # чтобы создать круглый вырез.
     radius_px = (size - 1) / 2.0
-    dist_px = np.sqrt((x - cx)**2 + (y - cy)**2)
+    dist_px = np.sqrt((x - cx_img)**2 + (y - cy_img)**2)
     outer = radius_px
     inner = radius_px - edge_width_px
+    
     alpha = np.ones_like(dist_px)
     mask_transition = (dist_px >= inner) & (dist_px <= outer)
+    
     if edge_width_px > 0:
         alpha[mask_transition] = 1.0 - (dist_px[mask_transition] - inner) / edge_width_px
+        
     alpha[dist_px > outer] = 0.0
     rgba[..., 3] = alpha
+    
     return rgba
+
+def on_resize():
+    try:
+        window_width = dpg.get_item_width("primary_window")
+        window_height = dpg.get_item_height("primary_window")
+        
+        win_label = RESIZE_WINDOW_LABEL.state
+
+        # Размеры виджета
+        widget_width = dpg.get_item_width(win_label)
+        widget_height = dpg.get_item_height(win_label)
+        
+        # Координаты для центрирования
+        x = (window_width - widget_width) // 2
+        y = (window_height - widget_height) // 2
+        
+        # Устанавливаем позицию
+        dpg.set_item_pos(win_label, [x, y])
+    except Exception as e:
+        logging.warning(f"on_resize: ошибка центрирования - {e}", exc_info=True)
 
 
 # ----------------------- МЕТОДИЧКА ----------------
@@ -173,13 +249,17 @@ def update_texture(sender=None, app_data=None):
 def show_main_menu():
     dpg.hide_item("installation_selection_window")
     dpg.hide_item("simulation_window")
+    RESIZE_WINDOW_LABEL.state = "main_menu_window"
     dpg.show_item("main_menu_window")
+    on_resize()
 
 
 def show_installation_selection():
     dpg.hide_item("main_menu_window")
     dpg.hide_item("simulation_window")
+    RESIZE_WINDOW_LABEL.state = "installation_selection_window"
     dpg.show_item("installation_selection_window")
+    on_resize()
 
 
 def start_simulation(sender, app_data, user_data):
@@ -205,14 +285,19 @@ dpg.create_context()
 
 # Шрифт
 default_font = None
+big_font = None
 with dpg.font_registry():
     try:
         default_font = dpg.add_font(r".\\fonts\\arial.ttf", 18)
+        big_font = dpg.add_font(r".\\fonts\\arial.ttf", 36)
         dpg.add_font_range_hint(dpg.mvFontRangeHint_Cyrillic, parent=default_font)
+        dpg.add_font_range_hint(dpg.mvFontRangeHint_Cyrillic, parent=big_font)
     except Exception:
         try:
             default_font = dpg.add_font(r"C:\\Windows\\Fonts\\Arial.ttf", 18)
+            big_font = dpg.add_font(r"C:\\Windows\\Fonts\\Arial.ttf", 36)
             dpg.add_font_range_hint(dpg.mvFontRangeHint_Cyrillic, parent=default_font)
+            dpg.add_font_range_hint(dpg.mvFontRangeHint_Cyrillic, parent=big_font)
         except Exception:
             pass
 
@@ -243,64 +328,71 @@ with dpg.texture_registry():
 
 
 # ----------------------- ОКНА ----------------
-# Главное меню
-with dpg.window(label="Кольца Ньютона", tag="main_menu_window", width=700, height=800, no_collapse=True, no_resize=True, no_title_bar=False):
-    if default_font:
-        dpg.bind_font(default_font)
-    dpg.add_text("Лабораторная работа: Кольца Ньютона", color=(255, 255, 0, 255), pos=(180, 300))
-    dpg.add_button(label="Начать", width=200, height=50, callback=show_installation_selection, pos=(250, 400))
-    dpg.add_button(label="Выход", width=200, height=50, callback=lambda: dpg.stop_dearpygui(), pos=(250, 500))
 
-# Выбор установки
-with dpg.window(label="Выбор установки", tag="installation_selection_window", width=700, height=800, show=False, no_collapse=True, no_resize=True):
-    if default_font:
-        dpg.bind_font(default_font)
-    dpg.add_text("Выберите вариант установки:", pos=(250, 150))
-    for i, (name, wl, R) in enumerate(INSTALLATIONS):
-        dpg.add_button(
-            label=name,
-            width=250,
-            height=40,
-            callback=start_simulation,
-            user_data=i,
-            pos=(225, 220 + i * 60)
-        )
-    dpg.add_button(label="Назад", width=200, height=40, callback=show_main_menu, pos=(250, 600))
+with dpg.window(label="Primary", tag="primary_window", width=700, height=800):
+    # Главное меню
+    with dpg.child_window(label="Кольца Ньютона", tag="main_menu_window", width=600, height=700):
+        if default_font:
+            dpg.bind_font(default_font)
 
-# Основное окно симуляции (БЕЗ слайдера радиуса!)
-with dpg.window(label="Симуляция колец Ньютона", tag="simulation_window", width=1000, height=800, show=False, no_collapse=True, no_resize=True):
-    if default_font:
-        dpg.bind_font(default_font)
+        dpg.add_spacer(height=140)
+        dpg.add_text(default_value="Лабораторная работа\n     Кольца Ньютона", tag="lab_label", indent=140)
+        dpg.bind_item_font(item="lab_label", font=big_font)
 
-    with dpg.group(horizontal=True):
-        # Левая панель
-        with dpg.group():
-            dpg.add_text("Параметры:")
-            dpg.add_slider_int(
-                label="Длина волны (нм)",
-                default_value=state["current_wavelength"],
-                min_value=380,
-                max_value=700,
-                tag="slider_wavelength",
-                callback=update_texture,
-                width=300
+        
+        dpg.add_button(label="Начать", width=200, height=50, callback=show_installation_selection, pos=(200, 300))
+        dpg.add_button(label="Выход", width=200, height=50, callback=lambda: dpg.stop_dearpygui(), pos=(200, 400))
+
+    # Выбор установки
+    with dpg.child_window(label="Выбор установки", tag="installation_selection_window", width=600, height=700, show=False):
+        if default_font:
+            dpg.bind_font(default_font)
+        dpg.add_text("Выберите вариант установки:", pos=(200, 150))
+        for i, (name, wl, R) in enumerate(INSTALLATIONS):
+            dpg.add_button(
+                label=name,
+                width=200,
+                height=40,
+                callback=start_simulation,
+                user_data=i,
+                pos=(200, 220 + i * 60)
             )
-            dpg.add_separator()
-            dpg.add_text(f"Масштаб: половина изображения = {SCALE_M * 1000:.1f} мм")
-            dpg.add_spacer(height=10)
-            dpg.add_image("rings_texture")
-            dpg.add_spacer(height=10)
-            dpg.add_button(label="Назад к выбору", width=200, callback=show_installation_selection)
+        dpg.add_button(label="Назад", width=200, height=40, callback=show_main_menu, pos=(200, 600))
 
-        # Правая панель — методичка
-        with dpg.child_window(tag="manual_child", width=MANUAL_WIN_W, height=MANUAL_WIN_H):
-            first = manual_infos[0]
-            dpg.add_image(first["tag"], tag="manual_image", width=first["width"], height=first["height"])
-            dpg.add_spacer(height=8)
-            with dpg.group(horizontal=True):
-                dpg.add_button(label="Назад", width=100, callback=prev_page)
-                dpg.add_button(label="Вперёд", width=100, callback=next_page)
-                dpg.add_text("", tag="page_indicator")
+    # Основное окно симуляции (БЕЗ слайдера радиуса!)
+    with dpg.child_window(label="Симуляция колец Ньютона", tag="simulation_window", width=1000, height=800, show=False):
+        if default_font:
+            dpg.bind_font(default_font)
+
+        with dpg.group(horizontal=True):
+            # Левая панель
+            with dpg.group():
+                dpg.add_text("Параметры:")
+                dpg.add_slider_int(
+                    label="Длина волны (нм)",
+                    default_value=state["current_wavelength"],
+                    min_value=380,
+                    max_value=700,
+                    tag="slider_wavelength",
+                    callback=update_texture,
+                    width=300
+                )
+                dpg.add_separator()
+                dpg.add_text(f"Масштаб: половина изображения = {SCALE_M * 1000:.1f} мм")
+                dpg.add_spacer(height=10)
+                dpg.add_image("rings_texture")
+                dpg.add_spacer(height=10)
+                dpg.add_button(label="Назад к выбору", width=200, callback=show_installation_selection)
+
+            # Правая панель — методичка
+            with dpg.child_window(tag="manual_child", width=MANUAL_WIN_W, height=MANUAL_WIN_H):
+                first = manual_infos[0]
+                dpg.add_image(first["tag"], tag="manual_image", width=first["width"], height=first["height"])
+                dpg.add_spacer(height=8)
+                with dpg.group(horizontal=True):
+                    dpg.add_button(label="Назад", width=100, callback=prev_page)
+                    dpg.add_button(label="Вперёд", width=100, callback=next_page)
+                    dpg.add_text("", tag="page_indicator")
 
 # Обработчик масштабирования методички
 with dpg.item_handler_registry(tag="manual_resize_handler"):
@@ -308,9 +400,15 @@ with dpg.item_handler_registry(tag="manual_resize_handler"):
 dpg.bind_item_handler_registry("manual_child", "manual_resize_handler")
 
 # ---------------- ЗАПУСК ----------------
-dpg.create_viewport(title="Кольца Ньютона — Лабораторная работа", width=720, height=800)
+
+dpg.create_viewport(title="Newton Rings Lab", width = 720, min_width=700, height=820, min_height=800)
 dpg.setup_dearpygui()
+
+dpg.set_viewport_resize_callback(on_resize)
+dpg.set_frame_callback(3, on_resize)
+
+
 dpg.show_viewport()
-dpg.set_primary_window("main_menu_window", True)
+dpg.set_primary_window("primary_window", True)
 dpg.start_dearpygui()
 dpg.destroy_context()
