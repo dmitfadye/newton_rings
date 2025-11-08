@@ -4,10 +4,11 @@ import dearpygui.dearpygui as dpg
 from PIL import Image
 
 # ---------------- ПАРАМЕТРЫ / КОНСТАНТЫ ----------------
-IMG_SIZE = 512
-INITIAL_WAVELENGTH_NM = 632.0       # нм
-INITIAL_R_CM = 20.0                 # см (внутренний параметр)
-SCALE_M = 0.0013                    # половина изображения = 1.3 мм
+IMG_SIZE = int(512*1.5)
+INITIAL_WAVELENGTH_NM = 632.0      # нм
+INITIAL_R_M = 20.0                 # В МЕТРАХ (внутренний параметр)
+SCALE_M = 0.013                    # половина изображения = 13 мм
+DIVISION_VAL_M = 4e-4              # 0.00004
 
 # ------------------ ПАРАМЕТРЫ МЕТОДИЧКИ ----------------
 MANUAL_COUNT = 7
@@ -17,11 +18,11 @@ MANUAL_WIN_H = 690
 
 # ------------------ ПРЕДОПРЕДЕЛЁННЫЕ УСТАНОВКИ ----------------
 INSTALLATIONS = [
-    ("Установка 1", 550.0, INITIAL_R_CM),
-    ("Установка 2", 632.8, INITIAL_R_CM + 10),
-    ("Установка 3", 488.0, INITIAL_R_CM + 15),
-    ("Установка 4", 532.0, INITIAL_R_CM + 25),
-    ("Установка 5", 405.0, INITIAL_R_CM + 30),
+    ("Установка 1", 550.0, INITIAL_R_M),
+    ("Установка 2", 632.8, INITIAL_R_M + 10),
+    ("Установка 3", 488.0, INITIAL_R_M + 15),
+    ("Установка 4", 532.0, INITIAL_R_M + 25),
+    ("Установка 5", 405.0, INITIAL_R_M + 30),
 ]
 
 # ----------------------- ГЛОБАЛЬНОЕ СОСТОЯНИЕ ----------------
@@ -38,6 +39,19 @@ class GlobalState:
 RESIZE_WINDOW_LABEL = GlobalState()
 
 # ----------------------- ФУНКЦИИ --------------------------------
+def complementary_rgb(rgb_tuple):
+    if not isinstance(rgb_tuple, tuple) or len(rgb_tuple) != 3:
+        raise ValueError("Входные данные должны быть кортежем из 3 чисел (R, G, B).")
+    
+    R, G, B = rgb_tuple
+    
+    # Комплементарный цвет находится путем вычитания каждого компонента из 1.0
+    R_comp = 1.0 - R
+    G_comp = 1.0 - G
+    B_comp = 1.0 - B
+    
+    return R_comp, G_comp, B_comp
+
 def wavelength_to_rgb(wavelength, gamma=1.5):
     wavelength = float(wavelength)
     if 380 <= wavelength <= 780:
@@ -86,9 +100,11 @@ def wavelength_to_rgb(wavelength, gamma=1.5):
 def generate_newton_rings_rgba(
     size, wavelength_m, R_m, scale_m, wavelength_nm,
     edge_width_px=1.5,
-    center_offset_m=(0.0013*0.3, 0.0013*0.3),  # (x_offset, y_offset) в метрах
-    squash_factors=(1.0, 1.0),   # (u_squash, v_squash)
-    rotation_deg=0.0             # Угол поворота осей сжатия
+    center_offset_m=(0, 0),  # (x_offset, y_offset) в метрах
+    squash_factors=(1, 1),   # (u_squash, v_squash)
+    rotation_deg=0.0,             # Угол поворота осей сжатия
+    tilt_deg=0.0,
+
 ):
     """
     Генерирует искаженные кольца Ньютона (эффект косого падения).
@@ -124,14 +140,25 @@ def generate_newton_rings_rgba(
     u_squashed = u * squash_u
     v_squashed = v * squash_v
 
+
+    tilt_rad = np.deg2rad(tilt_deg)
+    height_variation = v_squashed * np.tan(tilt_rad)
+
+    egg_factor = 10 # формы яйца
+
+    u_asymmetric = (1.1 + egg_factor * np.tanh(u_squashed*2)) * u_squashed
+
     # 6. Рассчитываем эффективный квадрат радиуса в этой искаженной системе
     # r_eff^2 = u_squashed^2 + v_squashed^2
-    r_sq_effective = u_squashed**2 + v_squashed**2
+
+    r_sq_effective = (u_asymmetric)**2 + (v_squashed)**2 + height_variation**2
 
     # 7. Расчет фазы теперь использует r_sq_effective вместо (r*r)
     phase = (np.pi * r_sq_effective) / (wavelength_m * R_m)
     intensity = np.sin(phase) ** 2
 
+    min_brightness = 0.5
+    intensity = min_brightness + (1 - min_brightness) * (intensity)
     # --- Остальная часть функции (цвет и альфа-канал) остается без изменений ---
     
     R_color, G_color, B_color = wavelength_to_rgb(wavelength_nm)
@@ -155,9 +182,112 @@ def generate_newton_rings_rgba(
         alpha[mask_transition] = 1.0 - (dist_px[mask_transition] - inner) / edge_width_px
         
     alpha[dist_px > outer] = 0.0
-    rgba[..., 3] = alpha
+    rgba[..., 3] = alpha * (0.3 + 0.7 * intensity)
     
     return rgba
+
+# def draw_cross_on_rgba(rgba, color=(1, 0, 0), thickness_px=3):
+#     """
+#     Рисует крест (центральные оси) на RGBA float32-массиве (0..1).
+#     Цвет непрозрачный, альфа не трогается.
+#     """
+#     h, w, _ = rgba.shape
+#     cx = w // 2
+#     cy = h // 2
+#     cr, cg, cb = color
+#     half = thickness_px // 2
+
+#     # Горизонтальная линия
+#     rgba[cy - half:cy - half + thickness_px, :, 0] = cr
+#     rgba[cy - half:cy - half + thickness_px, :, 1] = cg
+#     rgba[cy - half:cy - half + thickness_px, :, 2] = cb
+
+#     # Вертикальная линия
+#     rgba[:, cx - half:cx - half + thickness_px, 0] = cr
+#     rgba[:, cx - half:cx - half + thickness_px, 1] = cg
+#     rgba[:, cx - half:cx - half + thickness_px, 2] = cb
+
+#     return rgba
+
+def draw_cross_on_rgba(rgba, color=(1, 0, 0), thickness_px=3, tick_step_m=0.00009, scale_m=SCALE_M, tick_size_px=8):
+    """
+    Рисует крест (центральные оси) и отметки (тики) на RGBA float32-массиве (0..1).
+    Цена деления определяется параметром tick_step_m.
+    """
+    h, w, _ = rgba.shape
+    cx = w // 2
+    cy = h // 2
+    cr, cg, cb = color
+    half_thickness = thickness_px // 2
+
+    # --- 1. Отрисовка Центральных Осей (как было) ---
+
+    # Горизонтальная линия
+    rgba[cy - half_thickness:cy - half_thickness + thickness_px, :, 0] = cr
+    rgba[cy - half_thickness:cy - half_thickness + thickness_px, :, 1] = cg
+    rgba[cy - half_thickness:cy - half_thickness + thickness_px, :, 2] = cb
+
+    # Вертикальная линия
+    rgba[:, cx - half_thickness:cx - half_thickness + thickness_px, 0] = cr
+    rgba[:, cx - half_thickness:cx - half_thickness + thickness_px, 1] = cg
+    rgba[:, cx - half_thickness:cx - half_thickness + thickness_px, 2] = cb
+
+    # --- 2. Отрисовка Отметок (Тиков) ---
+
+    # Расчет пикселей на метр для половины изображения:
+    # Scale_m метров (половина) = cx (половина) пикселей
+    # pix_per_m = cx / scale_m
+    pix_per_m = cx / scale_m
+    
+    # Расстояние между тиками в пикселях
+    tick_step_px = int(tick_step_m * pix_per_m)
+    
+    # Чтобы отметки были хорошо видны, убедимся, что шаг в пикселях достаточно большой
+    if tick_step_px < 10:
+        # Можно вывести предупреждение или увеличить шаг программно
+        logging.warning("Tick step is too small for the scale, ticks might overlap.")
+        
+    # Рассчитываем количество тиков от центра до края
+    num_ticks = cx // tick_step_px
+
+    # Расчет полудлины тика
+    tick_half = tick_size_px // 2
+
+    for i in range(1, num_ticks + 1):
+        # Позиции тиков относительно центра
+        pos_px = i * tick_step_px
+
+        # --- Тики на горизонтальной оси (X) ---
+        
+        # Левый тик
+        x_left = cx - pos_px
+        if 0 <= x_left < w:
+            # Отрисовываем вертикальную линию
+            rgba[cy - tick_half:cy + tick_half + 1, x_left - half_thickness:x_left - half_thickness + thickness_px, :3] = color
+
+        # Правый тик
+        x_right = cx + pos_px
+        if 0 <= x_right < w:
+            # Отрисовываем вертикальную линию
+            rgba[cy - tick_half:cy + tick_half + 1, x_right - half_thickness:x_right - half_thickness + thickness_px, :3] = color
+
+        # --- Тики на вертикальной оси (Y) ---
+        
+        # Верхний тик
+        y_top = cy - pos_px
+        if 0 <= y_top < h:
+            # Отрисовываем горизонтальную линию
+            rgba[y_top - half_thickness:y_top - half_thickness + thickness_px, cx - tick_half:cx + tick_half + 1, :3] = color
+
+        # Нижний тик
+        y_bottom = cy + pos_px
+        if 0 <= y_bottom < h:
+            # Отрисовываем горизонтальную линию
+            rgba[y_bottom - half_thickness:y_bottom - half_thickness + thickness_px, cx - tick_half:cx + tick_half + 1, :3] = color
+
+    return rgba
+
+
 
 def on_resize():
     try:
@@ -233,14 +363,23 @@ def prev_page(sender, app_data):
 
 
 # ----------------------- ОБНОВЛЕНИЕ ТЕКСТУРЫ ----------------
-def update_texture(sender=None, app_data=None):
-    wavelength_nm = dpg.get_value("slider_wavelength")
+def update_texture():
+    # wavelength_nm = dpg.get_value("slider_wavelength")
+    wavelength_nm = state["current_wavelength"]
+
     # Радиус берём из СОСТОЯНИЯ, не из GUI!
-    R_cm = state["current_radius_cm"]
+    R_m = state["current_radius_cm"]
     wavelength_m = wavelength_nm * 1e-9
-    R_m = R_cm / 100.0
+    # R_m = R_cm / 100.0
+
     rgba = generate_newton_rings_rgba(IMG_SIZE, wavelength_m, R_m, SCALE_M, wavelength_nm)
+
+    color = complementary_rgb(wavelength_to_rgb(wavelength_nm))
+
+    rgba = draw_cross_on_rgba(rgba=rgba, color=color, tick_step_m=DIVISION_VAL_M, thickness_px=3, tick_size_px=8)
+
     dpg.set_value("rings_texture", rgba.ravel())
+
     # Обновляем текущую длину волны в состоянии
     state["current_wavelength"] = wavelength_nm
 
@@ -270,7 +409,9 @@ def start_simulation(sender, app_data, user_data):
     state["current_wavelength"] = wl
     state["current_radius_cm"] = R
     # Обновляем GUI
-    dpg.set_value("slider_wavelength", wl)
+    # dpg.set_value("slider_wavelength", wl)
+    dpg.set_value("wavelen_label", f"Длина волны: {int(wl)} нм")
+    dpg.set_value("inst_name", name)
     update_texture()
     state["page_index"] = 0
     show_manual_page()
@@ -360,32 +501,37 @@ with dpg.window(label="Primary", tag="primary_window", width=700, height=800):
         dpg.add_button(label="Назад", width=200, height=40, callback=show_main_menu, pos=(200, 600))
 
     # Основное окно симуляции (БЕЗ слайдера радиуса!)
-    with dpg.child_window(label="Симуляция колец Ньютона", tag="simulation_window", width=1000, height=800, show=False):
+    with dpg.child_window(label="Симуляция колец Ньютона", tag="simulation_window", show=False):
         if default_font:
             dpg.bind_font(default_font)
 
         with dpg.group(horizontal=True):
             # Левая панель
             with dpg.group():
-                dpg.add_text("Параметры:")
-                dpg.add_slider_int(
-                    label="Длина волны (нм)",
-                    default_value=state["current_wavelength"],
-                    min_value=380,
-                    max_value=700,
-                    tag="slider_wavelength",
-                    callback=update_texture,
-                    width=300
-                )
+                with dpg.group(horizontal=True):
+                    dpg.add_text("Параметры:")
+                    dpg.add_text(INSTALLATIONS[0][0], tag="inst_name")
+                dpg.add_text(f"Длина волны: {int(state['current_wavelength'])} нм", tag="wavelen_label")
+                # dpg.add_slider_int(
+                #     label="Длина волны (нм)",
+                #     default_value=state["current_wavelength"],
+                #     min_value=380,
+                #     max_value=700,
+                #     tag="slider_wavelength",
+                #     callback=update_texture,
+                #     width=300
+                # )
+                dpg.add_text(f"Цена деления: {DIVISION_VAL_M * 1000:.1f} мм")
                 dpg.add_separator()
-                dpg.add_text(f"Масштаб: половина изображения = {SCALE_M * 1000:.1f} мм")
                 dpg.add_spacer(height=10)
                 dpg.add_image("rings_texture")
                 dpg.add_spacer(height=10)
+
+                
                 dpg.add_button(label="Назад к выбору", width=200, callback=show_installation_selection)
 
             # Правая панель — методичка
-            with dpg.child_window(tag="manual_child", width=MANUAL_WIN_W, height=MANUAL_WIN_H):
+            with dpg.child_window(tag="manual_child", width=MANUAL_WIN_W, height=MANUAL_WIN_H, show=False):
                 first = manual_infos[0]
                 dpg.add_image(first["tag"], tag="manual_image", width=first["width"], height=first["height"])
                 dpg.add_spacer(height=8)
@@ -401,7 +547,7 @@ dpg.bind_item_handler_registry("manual_child", "manual_resize_handler")
 
 # ---------------- ЗАПУСК ----------------
 
-dpg.create_viewport(title="Newton Rings Lab", width = 720, min_width=700, height=820, min_height=800)
+dpg.create_viewport(title="Newton Rings Lab", width = 1920, min_width=700, height=1080, min_height=800)
 dpg.setup_dearpygui()
 
 dpg.set_viewport_resize_callback(on_resize)
