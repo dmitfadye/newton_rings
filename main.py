@@ -291,21 +291,26 @@ def draw_cross_on_rgba(rgba, color=(1, 0, 0), thickness_px=3, tick_step_m=0.0000
 
 def on_resize():
     try:
-        window_width = dpg.get_item_width("primary_window")
-        window_height = dpg.get_item_height("primary_window")
-        
-        win_label = RESIZE_WINDOW_LABEL.state
+        match RESIZE_WINDOW_LABEL.state:
+            case "simulation_window":
+                h = w = dpg.get_viewport_height()//1.5
+                dpg.configure_item("rings_image", height=h, width=w)
+            case _:
+                window_width = dpg.get_item_width("primary_window")
+                window_height = dpg.get_item_height("primary_window")
+                
+                win_label = RESIZE_WINDOW_LABEL.state
 
-        # Размеры виджета
-        widget_width = dpg.get_item_width(win_label)
-        widget_height = dpg.get_item_height(win_label)
-        
-        # Координаты для центрирования
-        x = (window_width - widget_width) // 2
-        y = (window_height - widget_height) // 2
-        
-        # Устанавливаем позицию
-        dpg.set_item_pos(win_label, [x, y])
+                # Размеры виджета
+                widget_width = dpg.get_item_width(win_label)
+                widget_height = dpg.get_item_height(win_label)
+                
+                # Координаты для центрирования
+                x = (window_width - widget_width) // 2
+                y = (window_height - widget_height) // 2
+                
+                # Устанавливаем позицию
+                dpg.set_item_pos(win_label, [x, y])
     except Exception as e:
         logging.warning(f"on_resize: ошибка центрирования - {e}", exc_info=True)
 
@@ -377,7 +382,7 @@ def update_texture():
     color = complementary_rgb(wavelength_to_rgb(wavelength_nm))
 
     rgba = draw_cross_on_rgba(rgba=rgba, color=color, tick_step_m=DIVISION_VAL_M, thickness_px=3, tick_size_px=8)
-
+    
     dpg.set_value("rings_texture", rgba.ravel())
 
     # Обновляем текущую длину волны в состоянии
@@ -419,6 +424,8 @@ def start_simulation(sender, app_data, user_data):
     dpg.hide_item("main_menu_window")
     dpg.hide_item("installation_selection_window")
     dpg.show_item("simulation_window")
+    RESIZE_WINDOW_LABEL.state = "simulation_window"
+    on_resize()
 
 
 # ----------------------- GUI ИНИЦИАЛИЗАЦИЯ ----------------
@@ -512,21 +519,13 @@ with dpg.window(label="Primary", tag="primary_window", width=700, height=800):
                     dpg.add_text("Параметры:")
                     dpg.add_text(INSTALLATIONS[0][0], tag="inst_name")
                 dpg.add_text(f"Длина волны: {int(state['current_wavelength'])} нм", tag="wavelen_label")
-                # dpg.add_slider_int(
-                #     label="Длина волны (нм)",
-                #     default_value=state["current_wavelength"],
-                #     min_value=380,
-                #     max_value=700,
-                #     tag="slider_wavelength",
-                #     callback=update_texture,
-                #     width=300
-                # )
                 dpg.add_text(f"Цена деления: {DIVISION_VAL_M * 1000:.1f} мм")
                 dpg.add_separator()
                 dpg.add_spacer(height=10)
-                dpg.add_image("rings_texture")
-                dpg.add_spacer(height=10)
+                
+                dpg.add_image("rings_texture", tag="rings_image")
 
+                dpg.add_spacer(height=10)
                 
                 dpg.add_button(label="Назад к выбору", width=200, callback=show_installation_selection)
 
