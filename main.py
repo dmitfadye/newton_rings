@@ -5,16 +5,15 @@ from PIL import Image
 
 # ---------------- ПАРАМЕТРЫ / КОНСТАНТЫ ----------------
 IMG_SIZE = int(512*1.5)
-INITIAL_WAVELENGTH_NM = 632.0      # нм
-INITIAL_R_M = 20.0                 # В МЕТРАХ (внутренний параметр)
-SCALE_M = 0.013                    # половина изображения = 13 мм
-DIVISION_VAL_M = 4e-4              # 0.00004
+INITIAL_WAVELENGTH_NM = 632.0
+INITIAL_R_M = 20.0
+SCALE_M = 0.013
+DIVISION_VAL_M = 4e-4
 
 # ------------------ ПАРАМЕТРЫ МЕТОДИЧКИ ----------------
 MANUAL_COUNT = 7
 MANUAL_BASENAME = "manual"
-MANUAL_WIN_W = 520
-MANUAL_WIN_H = 690
+# Размеры окон больше не константы, они будут вычисляться динамически
 
 # ------------------ ПРЕДОПРЕДЕЛЁННЫЕ УСТАНОВКИ ----------------
 INSTALLATIONS = [
@@ -29,7 +28,7 @@ INSTALLATIONS = [
 state = {
     "page_index": 0,
     "current_wavelength": INSTALLATIONS[0][1],
-    "current_radius_cm": INSTALLATIONS[0][2],  # скрыт от пользователя
+    "current_radius_cm": INSTALLATIONS[0][2],
 }
 
 class GlobalState:
@@ -38,47 +37,28 @@ class GlobalState:
 
 RESIZE_WINDOW_LABEL = GlobalState()
 
-# ----------------------- ФУНКЦИИ --------------------------------
+# ----------------------- ФУНКЦИИ ЦВЕТА И ГЕНЕРАЦИИ ----------------
 def complementary_rgb(rgb_tuple):
     if not isinstance(rgb_tuple, tuple) or len(rgb_tuple) != 3:
-        raise ValueError("Входные данные должны быть кортежем из 3 чисел (R, G, B).")
-    
+        raise ValueError("Входные данные должны быть кортежем из 3 чисел.")
     R, G, B = rgb_tuple
-    
-    # Комплементарный цвет находится путем вычитания каждого компонента из 1.0
-    R_comp = 1.0 - R
-    G_comp = 1.0 - G
-    B_comp = 1.0 - B
-    
-    return R_comp, G_comp, B_comp
+    return 1.0 - R, 1.0 - G, 1.0 - B
 
 def wavelength_to_rgb(wavelength, gamma=1.5):
     wavelength = float(wavelength)
     if 380 <= wavelength <= 780:
         if wavelength < 440:
-            R = -(wavelength - 440.) / (440. - 380.)
-            G = 0.0
-            B = 1.0
+            R, G, B = -(wavelength - 440.) / (440. - 380.), 0.0, 1.0
         elif wavelength < 490:
-            R = 0.0
-            G = (wavelength - 440.) / (490. - 440.)
-            B = 1.0
+            R, G, B = 0.0, (wavelength - 440.) / (490. - 440.), 1.0
         elif wavelength < 510:
-            R = 0.0
-            G = 1.0
-            B = -(wavelength - 510.) / (510. - 490.)
+            R, G, B = 0.0, 1.0, -(wavelength - 510.) / (510. - 490.)
         elif wavelength < 580:
-            R = (wavelength - 510.) / (580. - 510.)
-            G = 1.0
-            B = 0.0
+            R, G, B = (wavelength - 510.) / (580. - 510.), 1.0, 0.0
         elif wavelength < 645:
-            R = 1.0
-            G = -(wavelength - 645.) / (645. - 580.)
-            B = 0.0
+            R, G, B = 1.0, -(wavelength - 645.) / (645. - 580.), 0.0
         else:
-            R = 1.0
-            G = 0.0
-            B = 0.0
+            R, G, B = 1.0, 0.0, 0.0
     else:
         R = G = B = 0.0
 
@@ -91,75 +71,46 @@ def wavelength_to_rgb(wavelength, gamma=1.5):
     else:
         S = 0.0
 
-    R = (R * S) ** gamma
-    G = (G * S) ** gamma
-    B = (B * S) ** gamma
-    return R, G, B
+    return (R * S) ** gamma, (G * S) ** gamma, (B * S) ** gamma
 
 
 def generate_newton_rings_rgba(
     size, wavelength_m, R_m, scale_m, wavelength_nm,
-    edge_width_px=1.5,
-    center_offset_m=(0, 0),  # (x_offset, y_offset) в метрах
-    squash_factors=(1, 1),   # (u_squash, v_squash)
-    rotation_deg=0.0,             # Угол поворота осей сжатия
-    tilt_deg=0.0,
-
+    edge_width_px=1.5, center_offset_m=(0, 0), squash_factors=(1, 1),
+    rotation_deg=0.0, tilt_deg=0.0,
 ):
-    """
-    Генерирует искаженные кольца Ньютона (эффект косого падения).
-    """
     y, x = np.indices((size, size), dtype=np.float32)
+    cx_img = cy_img = (size - 1) / 2.0
     
-    # Центр изображения в пикселях (для альфа-маски и масштабирования)
-    cx_img = (size - 1) / 2.0
-    cy_img = (size - 1) / 2.0
-    
-    # 1. Рассчитываем базовые физические координаты (относительно центра)
-    # (x - cx) / cx * scale_m  -> дает dx в метрах
     dx_base = (x - cx_img) / cx_img * scale_m
     dy_base = (y - cy_img) / cy_img * scale_m
 
-    # 2. Получаем параметры искажения
     offset_x_m, offset_y_m = center_offset_m
     squash_u, squash_v = squash_factors
     angle_rad = np.deg2rad(rotation_deg)
-    cos_a = np.cos(angle_rad)
-    sin_a = np.sin(angle_rad)
+    cos_a, sin_a = np.cos(angle_rad), np.sin(angle_rad)
 
-    # 3. Применяем смещение (переходим в систему координат со смещенным центром)
     dx_shifted = dx_base - offset_x_m
     dy_shifted = dy_base - offset_y_m
 
-    # 4. Поворачиваем систему координат, чтобы оси совпали с осями сжатия
-    # u - новая "x", v - новая "y"
     u = dx_shifted * cos_a + dy_shifted * sin_a
     v = -dx_shifted * sin_a + dy_shifted * cos_a
 
-    # 5. Применяем сжатие/растяжение
     u_squashed = u * squash_u
     v_squashed = v * squash_v
-
 
     tilt_rad = np.deg2rad(tilt_deg)
     height_variation = v_squashed * np.tan(tilt_rad)
 
-    egg_factor = 10 # формы яйца
-
+    egg_factor = 5
     u_asymmetric = (1.1 + egg_factor * np.tanh(u_squashed*2)) * u_squashed
 
-    # 6. Рассчитываем эффективный квадрат радиуса в этой искаженной системе
-    # r_eff^2 = u_squashed^2 + v_squashed^2
-
     r_sq_effective = (u_asymmetric)**2 + (v_squashed)**2 + height_variation**2
-
-    # 7. Расчет фазы теперь использует r_sq_effective вместо (r*r)
     phase = (np.pi * r_sq_effective) / (wavelength_m * R_m)
     intensity = np.sin(phase) ** 2
 
     min_brightness = 0.5
     intensity = min_brightness + (1 - min_brightness) * (intensity)
-    # --- Остальная часть функции (цвет и альфа-канал) остается без изменений ---
     
     R_color, G_color, B_color = wavelength_to_rgb(wavelength_nm)
     
@@ -168,8 +119,6 @@ def generate_newton_rings_rgba(
     rgba[..., 1] = intensity * G_color
     rgba[..., 2] = intensity * B_color
     
-    # Альфа-канал по-прежнему привязан к ЦЕНТРУ ИЗОБРАЖЕНИЯ (cx_img, cy_img),
-    # чтобы создать круглый вырез.
     radius_px = (size - 1) / 2.0
     dist_px = np.sqrt((x - cx_img)**2 + (y - cy_img)**2)
     outer = radius_px
@@ -186,136 +135,53 @@ def generate_newton_rings_rgba(
     
     return rgba
 
-# def draw_cross_on_rgba(rgba, color=(1, 0, 0), thickness_px=3):
-#     """
-#     Рисует крест (центральные оси) на RGBA float32-массиве (0..1).
-#     Цвет непрозрачный, альфа не трогается.
-#     """
-#     h, w, _ = rgba.shape
-#     cx = w // 2
-#     cy = h // 2
-#     cr, cg, cb = color
-#     half = thickness_px // 2
-
-#     # Горизонтальная линия
-#     rgba[cy - half:cy - half + thickness_px, :, 0] = cr
-#     rgba[cy - half:cy - half + thickness_px, :, 1] = cg
-#     rgba[cy - half:cy - half + thickness_px, :, 2] = cb
-
-#     # Вертикальная линия
-#     rgba[:, cx - half:cx - half + thickness_px, 0] = cr
-#     rgba[:, cx - half:cx - half + thickness_px, 1] = cg
-#     rgba[:, cx - half:cx - half + thickness_px, 2] = cb
-
-#     return rgba
-
-def draw_cross_on_rgba(rgba, color=(1, 0, 0), thickness_px=3, tick_step_m=0.00009, scale_m=SCALE_M, tick_size_px=8):
-    """
-    Рисует крест (центральные оси) и отметки (тики) на RGBA float32-массиве (0..1).
-    Цена деления определяется параметром tick_step_m.
-    """
+def draw_cross_on_rgba(rgba, color=(1, 0, 0), thickness_px=40, tick_step_m=0.00009, scale_m=SCALE_M, tick_size_px=0):
     h, w, _ = rgba.shape
     cx = w // 2
     cy = h // 2
     cr, cg, cb = color
     half_thickness = thickness_px // 2
 
-    # --- 1. Отрисовка Центральных Осей (как было) ---
-
-    # Горизонтальная линия
+    # Оси
     rgba[cy - half_thickness:cy - half_thickness + thickness_px, :, 0] = cr
     rgba[cy - half_thickness:cy - half_thickness + thickness_px, :, 1] = cg
     rgba[cy - half_thickness:cy - half_thickness + thickness_px, :, 2] = cb
 
-    # Вертикальная линия
     rgba[:, cx - half_thickness:cx - half_thickness + thickness_px, 0] = cr
     rgba[:, cx - half_thickness:cx - half_thickness + thickness_px, 1] = cg
     rgba[:, cx - half_thickness:cx - half_thickness + thickness_px, 2] = cb
 
-    # --- 2. Отрисовка Отметок (Тиков) ---
-
-    # Расчет пикселей на метр для половины изображения:
-    # Scale_m метров (половина) = cx (половина) пикселей
-    # pix_per_m = cx / scale_m
+    # Тики
     pix_per_m = cx / scale_m
-    
-    # Расстояние между тиками в пикселях
     tick_step_px = int(tick_step_m * pix_per_m)
     
-    # Чтобы отметки были хорошо видны, убедимся, что шаг в пикселях достаточно большой
     if tick_step_px < 10:
-        # Можно вывести предупреждение или увеличить шаг программно
-        logging.warning("Tick step is too small for the scale, ticks might overlap.")
+        logging.warning("Tick step is too small.")
         
-    # Рассчитываем количество тиков от центра до края
     num_ticks = cx // tick_step_px
-
-    # Расчет полудлины тика
     tick_half = tick_size_px // 2
 
     for i in range(1, num_ticks + 1):
-        # Позиции тиков относительно центра
         pos_px = i * tick_step_px
-
-        # --- Тики на горизонтальной оси (X) ---
-        
-        # Левый тик
+        # X
         x_left = cx - pos_px
         if 0 <= x_left < w:
-            # Отрисовываем вертикальную линию
             rgba[cy - tick_half:cy + tick_half + 1, x_left - half_thickness:x_left - half_thickness + thickness_px, :3] = color
-
-        # Правый тик
         x_right = cx + pos_px
         if 0 <= x_right < w:
-            # Отрисовываем вертикальную линию
             rgba[cy - tick_half:cy + tick_half + 1, x_right - half_thickness:x_right - half_thickness + thickness_px, :3] = color
 
-        # --- Тики на вертикальной оси (Y) ---
-        
-        # Верхний тик
+        # Y
         y_top = cy - pos_px
         if 0 <= y_top < h:
-            # Отрисовываем горизонтальную линию
             rgba[y_top - half_thickness:y_top - half_thickness + thickness_px, cx - tick_half:cx + tick_half + 1, :3] = color
-
-        # Нижний тик
         y_bottom = cy + pos_px
         if 0 <= y_bottom < h:
-            # Отрисовываем горизонтальную линию
             rgba[y_bottom - half_thickness:y_bottom - half_thickness + thickness_px, cx - tick_half:cx + tick_half + 1, :3] = color
 
     return rgba
 
-
-
-def on_resize():
-    try:
-        match RESIZE_WINDOW_LABEL.state:
-            case "simulation_window":
-                h = w = dpg.get_viewport_height()//1.5
-                dpg.configure_item("rings_image", height=h, width=w)
-            case _:
-                window_width = dpg.get_item_width("primary_window")
-                window_height = dpg.get_item_height("primary_window")
-                
-                win_label = RESIZE_WINDOW_LABEL.state
-
-                # Размеры виджета
-                widget_width = dpg.get_item_width(win_label)
-                widget_height = dpg.get_item_height(win_label)
-                
-                # Координаты для центрирования
-                x = (window_width - widget_width) // 2
-                y = (window_height - widget_height) // 2
-                
-                # Устанавливаем позицию
-                dpg.set_item_pos(win_label, [x, y])
-    except Exception as e:
-        logging.warning(f"on_resize: ошибка центрирования - {e}", exc_info=True)
-
-
-# ----------------------- МЕТОДИЧКА ----------------
+# ----------------------- ЛОГИКА ИНТЕРФЕЙСА И МАСШТАБИРОВАНИЯ ----------------
 manual_infos = []
 
 def add_png_as_texture(path, tag):
@@ -327,65 +193,122 @@ def add_png_as_texture(path, tag):
         dpg.add_static_texture(w, h, data, tag=tag)
         return w, h
     except Exception:
-        w, h = 800, 1130
+        w, h = 1654, 2339
         white = [1.0] * (w * h * 4)
         dpg.add_static_texture(w, h, white, tag=tag)
         return w, h
 
-
 def show_manual_page():
+    if not manual_infos: return
+    
     idx = state["page_index"]
     info = manual_infos[idx]
     tag = info["tag"]
     tex_w = info["width"]
     tex_h = info["height"]
+    
+    # Получаем размеры окна-контейнера методички
     win_w = dpg.get_item_width("manual_child")
     win_h = dpg.get_item_height("manual_child")
-    pad = 10
-    buttons_area_h = 40
-    avail_w = win_w - 2 * pad
-    avail_h = win_h - 2 * pad - buttons_area_h
-    scale = min(avail_w / tex_w, avail_h / tex_h, 1.0)
+    
+    # Защита от нулевых размеров при инициализации
+    if win_w <= 0 or win_h <= 0:
+        return
+
+    pad = 20
+    buttons_area_h = 50 # Место под кнопки внизу
+    
+    avail_w = win_w - pad
+    avail_h = win_h - pad - buttons_area_h
+    
+    # Считаем масштаб, чтобы картинка влезла целиком (Fit)
+    scale = min(avail_w / tex_w, avail_h / tex_h)
+    # Можно ограничить scale <= 1.0 если не хотим растягивать маленькие картинки,
+    # но для методичек обычно лучше растянуть на весь экран, если разрешает
+    
     display_w = int(tex_w * scale)
     display_h = int(tex_h * scale)
+    
+    if display_w < 10: display_w = 10
+    if display_h < 10: display_h = 10
+
     try:
         dpg.configure_item("manual_image", texture_tag=tag, width=display_w, height=display_h)
     except Exception:
         pass
+    
     dpg.set_value("page_indicator", f"Страница {idx+1} / {len(manual_infos)}")
-
 
 def next_page(sender, app_data):
     if state["page_index"] < len(manual_infos) - 1:
         state["page_index"] += 1
         show_manual_page()
 
-
 def prev_page(sender, app_data):
     if state["page_index"] > 0:
         state["page_index"] -= 1
         show_manual_page()
 
+def on_resize():
+    try:
+        match RESIZE_WINDOW_LABEL.state:
+            case "simulation_window":
+                # ### !!! НОВАЯ ЛОГИКА: Делим экран пополам !!! ###
+                viewport_w = dpg.get_viewport_width()
+                viewport_h = dpg.get_viewport_height()
+                
+                # Ширина каждой панели = половина экрана
+                half_w = int(viewport_w / 2) - 20 # чуть-чуть отступа
+                # Высота панелей
+                full_h = int(viewport_h) - 60
+
+                # 1. Настраиваем ЛЕВУЮ панель (симуляция)
+                dpg.configure_item("sim_left_panel", width=half_w, height=full_h)
+                
+                # Считаем размер для КВАДРАТНОЙ картинки колец
+                # Отводим место под текст (примерно 150 пикселей сверху)
+                controls_height = 140 
+                avail_h_for_img = full_h - controls_height
+                
+                # Картинка должна вписаться и в ширину панели, и в доступную высоту
+                img_dim = min(half_w, avail_h_for_img) - 50 # padding
+                if img_dim < 100: img_dim = 100
+                
+                dpg.configure_item("rings_image", width=img_dim, height=img_dim)
+                
+                # 2. Настраиваем ПРАВУЮ панель (методичка)
+                dpg.configure_item("manual_child", width=half_w, height=full_h)
+                
+                # Запускаем пересчет размеров картинки внутри методички
+                show_manual_page()
+                
+            case _:
+                # Стандартная логика центрирования для меню
+                window_width = dpg.get_item_width("primary_window")
+                window_height = dpg.get_item_height("primary_window")
+                
+                win_label = RESIZE_WINDOW_LABEL.state
+                widget_width = dpg.get_item_width(win_label)
+                widget_height = dpg.get_item_height(win_label)
+                
+                x = (window_width - widget_width) // 2
+                y = (window_height - widget_height) // 2
+                dpg.set_item_pos(win_label, [x, y])
+    except Exception as e:
+        logging.warning(f"on_resize: ошибка - {e}", exc_info=False)
+
 
 # ----------------------- ОБНОВЛЕНИЕ ТЕКСТУРЫ ----------------
 def update_texture():
-    # wavelength_nm = dpg.get_value("slider_wavelength")
     wavelength_nm = state["current_wavelength"]
-
-    # Радиус берём из СОСТОЯНИЯ, не из GUI!
     R_m = state["current_radius_cm"]
     wavelength_m = wavelength_nm * 1e-9
-    # R_m = R_cm / 100.0
 
     rgba = generate_newton_rings_rgba(IMG_SIZE, wavelength_m, R_m, SCALE_M, wavelength_nm)
-
     color = complementary_rgb(wavelength_to_rgb(wavelength_nm))
-
-    rgba = draw_cross_on_rgba(rgba=rgba, color=color, tick_step_m=DIVISION_VAL_M, thickness_px=3, tick_size_px=8)
+    rgba = draw_cross_on_rgba(rgba=rgba, color=color, tick_step_m=DIVISION_VAL_M, thickness_px=3, tick_size_px=10)
     
     dpg.set_value("rings_texture", rgba.ravel())
-
-    # Обновляем текущую длину волны в состоянии
     state["current_wavelength"] = wavelength_nm
 
 
@@ -413,45 +336,47 @@ def start_simulation(sender, app_data, user_data):
     name, wl, R = INSTALLATIONS[inst_index]
     state["current_wavelength"] = wl
     state["current_radius_cm"] = R
-    # Обновляем GUI
-    # dpg.set_value("slider_wavelength", wl)
+    
     dpg.set_value("wavelen_label", f"Длина волны: {int(wl)} нм")
     dpg.set_value("inst_name", name)
     update_texture()
     state["page_index"] = 0
-    show_manual_page()
+    
     # Переключаем окно
     dpg.hide_item("main_menu_window")
     dpg.hide_item("installation_selection_window")
     dpg.show_item("simulation_window")
+    
     RESIZE_WINDOW_LABEL.state = "simulation_window"
+    
+    # Форсируем вызов resize дважды, чтобы размеры корректно применились
+    # (иногда одного вызова мало при смене видимости)
     on_resize()
+    show_manual_page() 
 
 
 # ----------------------- GUI ИНИЦИАЛИЗАЦИЯ ----------------
 dpg.create_context()
 
-# Шрифт
+# Шрифты
 default_font = None
 big_font = None
 with dpg.font_registry():
     try:
-        default_font = dpg.add_font(r".\\fonts\\arial.ttf", 18)
-        big_font = dpg.add_font(r".\\fonts\\arial.ttf", 36)
+        # Попытка загрузить системный шрифт, если нет в папке
+        font_path = r".\\fonts\\arial.ttf"
+        if not os.path.exists(font_path):
+            font_path = r"C:\\Windows\\Fonts\\Arial.ttf"
+            
+        default_font = dpg.add_font(font_path, 18)
+        big_font = dpg.add_font(font_path, 36)
         dpg.add_font_range_hint(dpg.mvFontRangeHint_Cyrillic, parent=default_font)
         dpg.add_font_range_hint(dpg.mvFontRangeHint_Cyrillic, parent=big_font)
     except Exception:
-        try:
-            default_font = dpg.add_font(r"C:\\Windows\\Fonts\\Arial.ttf", 18)
-            big_font = dpg.add_font(r"C:\\Windows\\Fonts\\Arial.ttf", 36)
-            dpg.add_font_range_hint(dpg.mvFontRangeHint_Cyrillic, parent=default_font)
-            dpg.add_font_range_hint(dpg.mvFontRangeHint_Cyrillic, parent=big_font)
-        except Exception:
-            pass
+        pass
 
 # Текстуры
 with dpg.texture_registry():
-    # Начальная текстура — первая установка
     wl0, R0 = INSTALLATIONS[0][1], INSTALLATIONS[0][2]
     initial_rgba = generate_newton_rings_rgba(
         IMG_SIZE, wl0 * 1e-9, R0 / 100.0, SCALE_M, wl0
@@ -461,15 +386,18 @@ with dpg.texture_registry():
     # Методичка
     script_dir = os.path.dirname(os.path.abspath(__file__)) if '__file__' in globals() else os.getcwd()
     photo_dir = os.path.join(script_dir, "Photo")
-    for i in range(1, MANUAL_COUNT + 1):
-        fname = f"{MANUAL_BASENAME}_{i}.png"
-        path = os.path.join(photo_dir, fname)
-        tag = f"manual_tex_{i-1}"
-        w, h = add_png_as_texture(path, tag)
-        manual_infos.append({"tag": tag, "width": w, "height": h})
-
+    
+    # Если папки нет, создадим список заглушек
+    if os.path.exists(photo_dir):
+        for i in range(1, MANUAL_COUNT + 1):
+            fname = f"{MANUAL_BASENAME}_{i}.png"
+            path = os.path.join(photo_dir, fname)
+            tag = f"manual_tex_{i-1}"
+            w, h = add_png_as_texture(path, tag)
+            manual_infos.append({"tag": tag, "width": w, "height": h})
+    
     if not manual_infos:
-        w, h = 800, 1130
+        w, h = 1654, 2339 # A4 ratio approx
         white = [1.0] * (w * h * 4)
         dpg.add_static_texture(w, h, white, tag="manual_tex_0")
         manual_infos.append({"tag": "manual_tex_0", "width": w, "height": h})
@@ -478,80 +406,77 @@ with dpg.texture_registry():
 # ----------------------- ОКНА ----------------
 
 with dpg.window(label="Primary", tag="primary_window", width=700, height=800):
-    # Главное меню
+    
+    # --- Главное меню ---
     with dpg.child_window(label="Кольца Ньютона", tag="main_menu_window", width=600, height=700):
-        if default_font:
-            dpg.bind_font(default_font)
-
+        if default_font: dpg.bind_font(default_font)
         dpg.add_spacer(height=140)
         dpg.add_text(default_value="Лабораторная работа\n     Кольца Ньютона", tag="lab_label", indent=140)
-        dpg.bind_item_font(item="lab_label", font=big_font)
-
-        
+        if big_font: dpg.bind_item_font(item="lab_label", font=big_font)
         dpg.add_button(label="Начать", width=200, height=50, callback=show_installation_selection, pos=(200, 300))
         dpg.add_button(label="Выход", width=200, height=50, callback=lambda: dpg.stop_dearpygui(), pos=(200, 400))
 
-    # Выбор установки
+    # --- Выбор установки ---
     with dpg.child_window(label="Выбор установки", tag="installation_selection_window", width=600, height=700, show=False):
-        if default_font:
-            dpg.bind_font(default_font)
+        if default_font: dpg.bind_font(default_font)
         dpg.add_text("Выберите вариант установки:", pos=(200, 150))
         for i, (name, wl, R) in enumerate(INSTALLATIONS):
-            dpg.add_button(
-                label=name,
-                width=200,
-                height=40,
-                callback=start_simulation,
-                user_data=i,
-                pos=(200, 220 + i * 60)
-            )
+            dpg.add_button(label=name, width=200, height=40, callback=start_simulation, user_data=i, pos=(200, 220 + i * 60))
         dpg.add_button(label="Назад", width=200, height=40, callback=show_main_menu, pos=(200, 600))
 
-    # Основное окно симуляции (БЕЗ слайдера радиуса!)
-    with dpg.child_window(label="Симуляция колец Ньютона", tag="simulation_window", show=False):
-        if default_font:
-            dpg.bind_font(default_font)
+    # --- ОСНОВНОЕ ОКНО СИМУЛЯЦИИ ---
+    with dpg.group(tag="simulation_window", show=False, horizontal=True):
+        if default_font: dpg.bind_font(default_font)
 
-        with dpg.group(horizontal=True):
-            # Левая панель
-            with dpg.group():
-                with dpg.group(horizontal=True):
-                    dpg.add_text("Параметры:")
-                    dpg.add_text(INSTALLATIONS[0][0], tag="inst_name")
-                dpg.add_text(f"Длина волны: {int(state['current_wavelength'])} нм", tag="wavelen_label")
-                dpg.add_text(f"Цена деления: {DIVISION_VAL_M * 1000:.1f} мм")
-                dpg.add_separator()
-                dpg.add_spacer(height=10)
-                
-                dpg.add_image("rings_texture", tag="rings_image")
+        # ### !!! ЛЕВАЯ ПАНЕЛЬ: Кольца и кнопки !!! ###
+        # border=False чтобы выглядело как единое целое, no_scrollbar для фиксации макета
+        with dpg.child_window(tag="sim_left_panel", border=True):
+            
+            with dpg.group(horizontal=True):
+                dpg.add_text("Параметры:")
+                dpg.add_text(INSTALLATIONS[0][0], tag="inst_name")
+            
+            dpg.add_text(f"Длина волны: {int(state['current_wavelength'])} нм", tag="wavelen_label")
+            dpg.add_text(f"Цена деления: {DIVISION_VAL_M * 1000:.1f} мм")
+            dpg.add_separator()
+            dpg.add_spacer(height=10)
+            
+            # Картинка колец
+            dpg.add_image("rings_texture", tag="rings_image")
 
-                dpg.add_spacer(height=10)
-                
-                dpg.add_button(label="Назад к выбору", width=200, callback=show_installation_selection)
+            dpg.add_spacer(height=10)
+            dpg.add_button(label="Назад к выбору", width=200, callback=show_installation_selection)
 
-            # Правая панель — методичка
-            with dpg.child_window(tag="manual_child", width=MANUAL_WIN_W, height=MANUAL_WIN_H, show=False):
-                first = manual_infos[0]
-                dpg.add_image(first["tag"], tag="manual_image", width=first["width"], height=first["height"])
-                dpg.add_spacer(height=8)
-                with dpg.group(horizontal=True):
-                    dpg.add_button(label="Назад", width=100, callback=prev_page)
-                    dpg.add_button(label="Вперёд", width=100, callback=next_page)
-                    dpg.add_text("", tag="page_indicator")
+        # ### !!! ПРАВАЯ ПАНЕЛЬ: Методичка !!! ###
+        # Включаем show=True по умолчанию (скрывается родительским simulation_window)
+        with dpg.child_window(tag="manual_child", border=True, show=True):
+            
+            # Группа для картинки
+            first = manual_infos[0]
+            dpg.add_image(first["tag"], tag="manual_image", width=first["width"], height=first["height"])
+            
+            dpg.add_spacer(height=8)
+            
+            # Кнопки навигации внизу
+            with dpg.group(horizontal=True):
+                dpg.add_button(label="Назад", width=100, callback=prev_page)
+                dpg.add_text("", tag="page_indicator")
+                dpg.add_button(label="Вперёд", width=100, callback=next_page)
+            
 
-# Обработчик масштабирования методички
+# Обработчик для ручного изменения размеров пользователем (если потребуется)
 with dpg.item_handler_registry(tag="manual_resize_handler"):
     dpg.add_item_resize_handler(callback=lambda: show_manual_page())
 dpg.bind_item_handler_registry("manual_child", "manual_resize_handler")
 
 # ---------------- ЗАПУСК ----------------
-
-dpg.create_viewport(title="Newton Rings Lab", width = 1920, min_width=700, height=1080, min_height=800)
+dpg.create_viewport(title="Newton Rings Lab", width=1200, min_width=800, height=800, min_height=600)
 dpg.setup_dearpygui()
 
+# Регистрируем колбэк изменения размеров окна
 dpg.set_viewport_resize_callback(on_resize)
+# Вызываем через 3 кадра, чтобы UI успел построиться
 dpg.set_frame_callback(3, on_resize)
-
 
 dpg.show_viewport()
 dpg.set_primary_window("primary_window", True)
