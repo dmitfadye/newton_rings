@@ -1,4 +1,5 @@
-import os, logging
+# main.py
+import sys, os, logging
 import numpy as np
 import dearpygui.dearpygui as dpg
 from PIL import Image
@@ -7,8 +8,8 @@ from PIL import Image
 IMG_SIZE = int(512*1.5)
 INITIAL_WAVELENGTH_NM = 632.0
 INITIAL_R_M = 20.0
-SCALE_M = 0.013
-DIVISION_VAL_M = 4e-4
+SCALE_M = 0.026
+DIVISION_VAL_M = 8e-4
 
 # ------------------ ПАРАМЕТРЫ МЕТОДИЧКИ ----------------
 MANUAL_COUNT = 7
@@ -17,10 +18,10 @@ MANUAL_BASENAME = "manual"
 
 # ------------------ ПРЕДОПРЕДЕЛЁННЫЕ УСТАНОВКИ ----------------
 INSTALLATIONS = [
-    ("Установка 1", 550.0, INITIAL_R_M),
-    ("Установка 2", 632.8, INITIAL_R_M + 10),
-    ("Установка 3", 488.0, INITIAL_R_M + 15),
-    ("Установка 4", 532.0, INITIAL_R_M + 25),
+    ("Установка 1", 632.0, INITIAL_R_M),
+    ("Установка 2", 600.0, INITIAL_R_M + 10),
+    ("Установка 3", 550.0, INITIAL_R_M + 15),
+    ("Установка 4", 495.0, INITIAL_R_M + 25),
     ("Установка 5", 405.0, INITIAL_R_M + 30),
 ]
 
@@ -38,6 +39,17 @@ class GlobalState:
 RESIZE_WINDOW_LABEL = GlobalState()
 
 # ----------------------- ФУНКЦИИ ЦВЕТА И ГЕНЕРАЦИИ ----------------
+
+def resource_path(relative_path):
+    """ Получает абсолютный путь к ресурсу, работает и для dev, и для PyInstaller """
+    try:
+        # PyInstaller создает временную папку и хранит путь в _MEIPASS
+        base_path = sys._MEIPASS
+    except Exception:
+        base_path = os.path.abspath(".")
+
+    return os.path.join(base_path, relative_path)
+
 def complementary_rgb(rgb_tuple):
     if not isinstance(rgb_tuple, tuple) or len(rgb_tuple) != 3:
         raise ValueError("Входные данные должны быть кортежем из 3 чисел.")
@@ -82,6 +94,8 @@ def generate_newton_rings_rgba(
     y, x = np.indices((size, size), dtype=np.float32)
     cx_img = cy_img = (size - 1) / 2.0
     
+    scale_m /= 2.0
+
     dx_base = (x - cx_img) / cx_img * scale_m
     dy_base = (y - cy_img) / cy_img * scale_m
 
@@ -105,7 +119,7 @@ def generate_newton_rings_rgba(
     egg_factor = 5
     u_asymmetric = (1.1 + egg_factor * np.tanh(u_squashed*2)) * u_squashed
 
-    r_sq_effective = (u_asymmetric)**2 + (v_squashed)**2 + height_variation**2
+    r_sq_effective = ((u_asymmetric)**2 + (v_squashed)**2 + height_variation**2)
     phase = (np.pi * r_sq_effective) / (wavelength_m * R_m)
     intensity = np.sin(phase) ** 2
 
@@ -364,10 +378,8 @@ big_font = None
 with dpg.font_registry():
     try:
         # Попытка загрузить системный шрифт, если нет в папке
-        font_path = r".\\fonts\\arial.ttf"
-        if not os.path.exists(font_path):
-            font_path = r"C:\\Windows\\Fonts\\Arial.ttf"
-            
+        font_path = resource_path(os.path.join("fonts", "arial.ttf"))
+
         default_font = dpg.add_font(font_path, 18)
         big_font = dpg.add_font(font_path, 36)
         dpg.add_font_range_hint(dpg.mvFontRangeHint_Cyrillic, parent=default_font)
@@ -384,8 +396,7 @@ with dpg.texture_registry():
     dpg.add_dynamic_texture(IMG_SIZE, IMG_SIZE, initial_rgba.ravel(), tag="rings_texture")
 
     # Методичка
-    script_dir = os.path.dirname(os.path.abspath(__file__)) if '__file__' in globals() else os.getcwd()
-    photo_dir = os.path.join(script_dir, "Photo")
+    photo_dir = resource_path("Photo")
     
     # Если папки нет, создадим список заглушек
     if os.path.exists(photo_dir):
